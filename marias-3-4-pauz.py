@@ -736,368 +736,132 @@ if 'player_names' in st.session_state and 'rozlosovani' not in st.session_state:
         g = st.session_state.group_size
         R = st.session_state.rounds
         N0 = (N // g) * g
-        num_subs = N - N0  # počet střídačů
+        num_subs = N - N0
         key = f"{N0}_{g}"
 
-        # Načtení základního rozvrhu pro N0 hráčů
-        raw_def = SEATING_DEFINITIONS[key]["rounds"][:R]
+        if key not in SEATING_DEFINITIONS:
+            st.error(f"Definice pro {N0} hráčů nebyla nalezena.")
+            st.stop()
 
-        # Mapování čísel hráčů na jména (prvních N0 hráčů)
+        raw_def = SEATING_DEFINITIONS[key]["rounds"][:R]
         base_names = st.session_state.player_names[:N0]
         id_to_name = {i + 1: base_names[i] for i in range(N0)}
-
-        # Zbývající hráči (střídači)
-        subs = st.session_state.player_names[N0:]
-        num_tables = len(raw_def[0])  # počet stolů v kole
+        all_players = st.session_state.player_names
+        extra_players = st.session_state.player_names[N0:]
+        num_tables = len(raw_def[0])
 
         schedule = []
-        import random
+        large_table_counts = {p: 0 for p in all_players}
 
         for round_num, round_def in enumerate(raw_def):
-            # Vytvoříme stoly pouze se základními hráči
             tables = []
             for table_def in round_def:
                 table_names = [id_to_name[pid] for pid in table_def if pid <= N0]
                 tables.append(table_names)
 
-            # Rozhodneme, ke kterým stolům přidáme střídače v tomto kole
-            # Rotujeme stoly, aby střídači nebyli stále u stejného stolu
-            tables_with_subs = []
-            for i in range(num_subs):
-                table_idx = (round_num + i) % num_tables
-                tables_with_subs.append(table_idx)
-            
-            # Přidáme střídače k vybraným stolům
-            for sub_idx, table_idx in enumerate(tables_with_subs):
-                sub = subs[sub_idx % len(subs)]
-                tables[table_idx].append(sub)
+            for i, extra_p in enumerate(extra_players):
+                target_table_idx = (round_num + i) % num_tables
+                tables[target_table_idx].append(extra_p)
 
+            # Spravedlivá rotace (Fair Rotation)
+            large_indices = [idx for idx, t in enumerate(tables) if len(t) > g]
+            normal_indices = [idx for idx, t in enumerate(tables) if len(t) == g]
+            if large_indices and normal_indices:
+                for l_idx in large_indices:
+                    for _ in range(len(tables[l_idx])):
+                        p_at_large = max(tables[l_idx], key=lambda x: large_table_counts[x])
+                        p_at_normal_best, best_n_idx, min_seen = None, -1, float('inf')
+                        for n_idx in normal_indices:
+                            for p_norm in tables[n_idx]:
+                                if large_table_counts[p_norm] < min_seen:
+                                    min_seen, p_at_normal_best, best_n_idx = large_table_counts[p_norm], p_norm, n_idx
+                        if p_at_normal_best and large_table_counts[p_at_large] > large_table_counts[p_at_normal_best]:
+                            tables[l_idx].remove(p_at_large)
+                            tables[best_n_idx].remove(p_at_normal_best)
+                            tables[l_idx].append(p_at_normal_best)
+                            tables[best_n_idx].append(p_at_large)
+                        else: break
+            for t in tables:
+                if len(t) > g:
+                    for p in t: large_table_counts[p] += 1
             schedule.append(tables)
-
         st.session_state.rozlosovani = schedule
-    else:
-        # Švýcarský systém – všichni hrají každé kolo
-        first_tables = generate_swiss_round(
-            st.session_state.player_names.copy(),
-            st.session_state.group_size,
-            st.session_state.player_scores
-        )
-        st.session_state.rozlosovani = [first_tables]
-        for _ in range(1, st.session_state.rounds):
-            st.session_state.rozlosovani.append([])
 
-# ===== ZOBRAZENÍ ROZLOSOVÁNÍ NEBO POKRAČOVÁNÍ =====
-if 'rozlosovani' in st.session_state and 'results' not in st.session_state and not st.session_state.get('finished'):
-    st.subheader("📋 Rozlosování")
-    
-    # Pokud už máme nějaké výsledky (načtené ze souboru), ukážeme přehled
-    if st.session_state.get('results'):
-        st.info("🔄 Načtený turnaj - přehled výsledků")
-        all_rounds = [entry for r in st.session_state.results.values() for entry in r]
-        if all_rounds:
-            df_preview = pd.DataFrame(all_rounds)
-            df_preview = df_preview.groupby("Hráč")["Zisk"].sum().reset_index().sort_values(by="Zisk", ascending=False)
-            st.markdown("### 📈 Aktuální pořadí")
-            st.dataframe(df_preview, use_container_width=True, hide_index=True)
-        
-        # Tlačítko pro pokračování v zadávání
-        if st.button("➡️ Pokračovat v zadávání výsledků"):
-            st.session_state.current_round = st.session_state.get('current_round', 1)
-            st.rerun()
-    else:
-        # Normální zobrazení rozlosování pro nový turnaj
-        for rnd_idx, rnd_data in enumerate(st.session_state.rozlosovani, 1):
-            if st.session_state.tournament_type == "ŠVÝCARSKÝ SYSTÉM":
-                tables = rnd_data
-                st.markdown(f"### Kolo {rnd_idx}")
-                if tables:
-                    for table_idx, group in enumerate(tables, 1):
-                        st.write(f"Stůl {table_idx} ({len(group)} hráčů): {', '.join(group)}")
-                else:
-                    st.write("(Rozlosování bude vygenerováno po zadání předchozího kola)")
-            else:
-                # Unikátní systém
-                rnd = rnd_data
-                st.markdown(f"### Kolo {rnd_idx}")
-                if rnd:
-                    for table_idx, group in enumerate(rnd, 1):
-                        st.write(f"Stůl {table_idx} ({len(group)} hráčů): {', '.join(group)}")
-                else:
-                    st.write("(Rozlosování bude vygenerováno po zadání předchozího kola)")
+    elif st.session_state.tournament_type == "NÁHODNÉ":
+        N, g, R = st.session_state.players, st.session_state.group_size, st.session_state.rounds
+        names = st.session_state.player_names[:]
+        schedule = []
+        for r in range(R):
+            random.shuffle(names)
+            num_tables = N // g
+            tables = [names[i*g : (i+1)*g] for i in range(num_tables)]
+            leftover = names[num_tables*g:]
+            for i, p in enumerate(leftover): tables[i % num_tables].append(p)
+            schedule.append(tables)
+        st.session_state.rozlosovani = schedule
+    st.rerun()
 
-        if st.button("Zadávat výsledky"):
-            st.session_state.results = {}
-            st.session_state.current_round = 1
-            st.rerun()
+# --- ZOBRAZENÍ ROZLOSOVÁNÍ (PRO TISK) ---
+if "rozlosovani" in st.session_state and st.session_state.rozlosovani:
+    st.header("📋 Přehled rozlosování (pro tisk)")
+    
+    for rnd_idx, round_tables in enumerate(st.session_state.rozlosovani):
+        st.subheader(f"Kolo {rnd_idx + 1}")
+        cols_print = st.columns(len(round_tables))
+        for t_idx, table in enumerate(round_tables):
+            with cols_print[t_idx]:
+                st.markdown(f"**Stůl {t_idx + 1}**")
+                for p in table:
+                    st.write(f"- {p}")
+    st.divider()
 
-# ===== Krok 4: Zadávání výsledků =====
-if 'results' in st.session_state and not st.session_state.get('finished'):
-    rnd_idx = st.session_state.current_round
-    schedule = st.session_state.rozlosovani
-    
-    # For Swiss system, generate next round if needed
-    if st.session_state.tournament_type == "ŠVÝCARSKÝ SYSTÉM" and rnd_idx > 1 and len(schedule) >= rnd_idx and not schedule[rnd_idx-1]:
-        next_tables = generate_swiss_round(
-            st.session_state.player_names.copy(),
-            st.session_state.group_size,
-            st.session_state.player_scores
-        )
-        st.session_state.rozlosovani[rnd_idx-1] = next_tables
-    
-    st.subheader(f"✍️ Zadání výsledků – Kolo {rnd_idx}")
-    
-    tables = schedule[rnd_idx - 1]
-    
-    # Zobrazíme přehled předchozích kol pokud existují
-    if st.session_state.results and rnd_idx > 1:
-        st.info(f"📊 Máte zadáno {len(st.session_state.results)} kol")
-    
-    round_data = []
-    valid_round = True
-    
-    # Informace o různém počtu hráčů u stolů
-    if len(tables) > 0:
-        table_sizes = [len(t) for t in tables]
-        if max(table_sizes) > min(table_sizes):
-            st.info(f"ℹ️ V tomto kole mají některé stoly {max(table_sizes)} hráčů (pauzírák)")
-    
-    for table_idx, group in enumerate(tables, 1):
-        st.markdown(f"**Stůl {table_idx} ({len(group)} hráčů): {', '.join(group)}**")
-        sum_na_stole, sum_dokup = 0, 0
-        table_entries = []
-        
-        for player in group:
-            col1, col2 = st.columns(2)
-            with col1:
-                na_stole = st.number_input(f"{player} – na stole (Kč)", min_value=0, step=10, key=f"stole_{rnd_idx}_{table_idx}_{player}")
-            with col2:
-                dokup = st.number_input(f"{player} – dokup (Kč)", min_value=0, step=10, key=f"dokup_{rnd_idx}_{table_idx}_{player}")
-            sum_na_stole += na_stole
-            sum_dokup += dokup
-            zisk = na_stole - st.session_state.vklad - dokup
-            table_entries.append({"Hráč": player, "Na stole": na_stole, "Dokup": dokup, "Stůl": table_idx, "Kolo": rnd_idx, "Zisk": zisk})
+    # --- ZADÁVÁNÍ VÝSLEDKŮ ---
+    st.header("✍️ Zadávání výsledků")
+    if "results" not in st.session_state: st.session_state.results = {}
 
-        expected = st.session_state.vklad * len(group)
-        diff = expected + sum_dokup - sum_na_stole
-        if diff != 0:
-            st.error(f"❌ Nesedí vklady: rozdíl {diff} Kč")
-            valid_round = False
-        else:
-            st.success("✅ Vklady souhlasí")
-
-        # Zobrazení zisků pro tento stůl
-        df_table = pd.DataFrame(table_entries)
-        if not df_table.empty:
-            max_zisk = df_table["Zisk"].max()
-            min_zisk = df_table["Zisk"].min()
-            for _, row in df_table.iterrows():
-                style = ""
-                if row["Zisk"] == max_zisk:
-                    style = "color:green; font-weight:bold"
-                elif row["Zisk"] == min_zisk:
-                    style = "color:red; font-weight:bold"
-                st.markdown(f"<div style='{style}'>{row['Hráč']}: zisk {row['Zisk']} Kč</div>", unsafe_allow_html=True)
-
-        round_data.extend(table_entries)
-
-    # Průběžné pořadí - POUZE Z ULOŽENÝCH KOL
-    all_rounds_preview = [entry for r in st.session_state.results.values() for entry in r]
-    if all_rounds_preview:
-        df_preview = pd.DataFrame(all_rounds_preview)
-        df_preview = df_preview.groupby("Hráč")["Zisk"].sum().reset_index().sort_values(by="Zisk", ascending=False)
-        
-        st.markdown("### 📈 Průběžné pořadí")
-        st.dataframe(df_preview, use_container_width=True, hide_index=True)
-
-    # Tlačítka pro akce
-    col1, col2, col3 = st.columns(3)
+    tabs = st.tabs([f"📅 {i+1}. kolo" for i in range(len(st.session_state.rozlosovani))])
     
-    with col1:
-        tournament_json = export_tournament_data()
-        st.download_button(
-            label="💾 Uložit a pozastavit",
-            data=tournament_json,
-            file_name=f"marias_turnaj_kolo_{rnd_idx}_{pd.Timestamp.now().strftime('%Y%m%d_%H%M')}.json",
-            mime="application/json",
-            key=f"save_pause_{rnd_idx}"
-        )
-    
-    with col2:
-        if st.button("📅 Uložit kolo a pokračovat", key=f"save_continue_{rnd_idx}"):
-            if not valid_round:
-                st.warning("Nelze uložit kolo, dokud nejsou vklady vyrovnané.")
-            else:
-                # ULOŽENÍ VÝSLEDKŮ KOLA
-                st.session_state.results[rnd_idx] = round_data
-                st.success(f"Kolo {rnd_idx} úspěšně uloženo!")
-                
-                # Aktualizace skóre pro Švýcarský systém
-                if st.session_state.tournament_type == "ŠVÝCARSKÝ SYSTÉM":
-                    for entry in round_data:
-                        player = entry["Hráč"]
-                        zisk = entry["Zisk"]
-                        st.session_state.player_scores[player] = st.session_state.player_scores.get(player, 0) + zisk
-                
-                # Přesun na další kolo nebo konec
-                if rnd_idx < st.session_state.rounds:
-                    st.session_state.current_round += 1
-                    st.rerun()
-                else:
-                    st.success("🎉 Všechna kola byla zadána!")
-                    st.session_state.finished = True
+    for rnd_idx, round_tables in enumerate(st.session_state.rozlosovani):
+        with tabs[rnd_idx]:
+            for t_idx, table in enumerate(round_tables):
+                with st.expander(f"📌 Stůl {t_idx + 1} ({len(table)} hráčů)", expanded=False):
+                    g_size = st.session_state.group_size
+                    active_players = table[:g_size]
+                    extra_players = table[g_size:]
                     
-                    # --- AUTOMATICKÉ ULOŽENÍ A NAČTENÍ PO POSLEDNÍM KOLE ---
-                    tournament_json = export_tournament_data()
-                    import_tournament_data(tournament_json)
-                    st.info("Automatické uložení dokončeného turnaje provedeno. Zobrazuji konečné výsledky.")
-                    st.rerun()
-    
-    with col3:
-        if rnd_idx > 1 and st.button("⏮️ Zobrazit předchozí kola", key=f"go_back_{rnd_idx}"):
-            st.session_state.show_previous = True
-            st.rerun()
+                    st.write(f"**Hrající:** {', '.join(active_players)}")
+                    if extra_players:
+                        st.write(f"**Dokup/Pauza:** {', '.join(extra_players)}")
+                    
+                    cols = st.columns(len(table))
+                    table_sum = 0
+                    for p_idx, player in enumerate(table):
+                        res_key = f"r{rnd_idx}_t{t_idx}_{player}"
+                        val = cols[p_idx].number_input(f"{player}", value=st.session_state.results.get(res_key, 0), key=res_key)
+                        st.session_state.results[res_key] = val
+                        table_sum += val
+                    
+                    if table_sum == 0:
+                        st.success("✅ Součet stolu je 0 Kč")
+                    else:
+                        st.error(f"❌ Součet: {table_sum} Kč")
 
-# ===== ZOBRAZENÍ PŘEDCHOZÍCH KOL =====
-if st.session_state.get('show_previous'):
-    st.subheader("📜 Přehled zadaných kol")
-    
-    all_results = []
-    for rnd_idx in sorted(int(k) for k in st.session_state.results.keys()):
-        entries = st.session_state.results.get(str(rnd_idx), [])
-        if entries:
-            st.markdown(f"### Kolo {rnd_idx}")
-            
-            df = pd.DataFrame(entries)
-            df["Zisk"] = df["Zisk"].astype(int)
+    # --- TABULKA CELKOVÝCH VÝSLEDKŮ ---
+    st.header("🏆 Celkové pořadí")
+    total_zisky = Counter()
+    for key, val in st.session_state.results.items():
+        total_zisky[key.split("_")[-1]] += val
 
-            max_zisk = df["Zisk"].max()
-            min_zisk = df["Zisk"].min()
+    if total_zisky:
+        res_df = pd.DataFrame([{"Hráč": h, "Zisk (Kč)": total_zisky[h]} for h in st.session_state.player_names])
+        res_df = res_df.sort_values(by="Zisk (Kč)", ascending=False).reset_index(drop=True)
+        res_df.index += 1
+        
+        def color_zisk(val):
+            return f'color: {"green" if val > 0 else ("red" if val < 0 else "black")}; font-weight: bold'
+        st.table(res_df.style.map(color_zisk, subset=['Zisk (Kč)']))
 
-            def color_zisk(val):
-                if val == max_zisk:
-                    return "background-color: #d4f7d4; font-weight: bold"
-                elif val == min_zisk:
-                    return "background-color: #fdd; font-weight: bold"
-                return ""
-
-            styled_df = df.style.map(color_zisk, subset=["Zisk"])
-            st.dataframe(styled_df, use_container_width=True, hide_index=True)
-            
-            for e in entries:
-                all_results.append(e)
-    
-    if all_results:
-        df_all = pd.DataFrame(all_results)
-        total_zisky = df_all.groupby("Hráč")["Zisk"].sum().sort_values(ascending=False)
-        st.markdown("### 📊 Celkové pořadí")
-        for hrac, zisk in total_zisky.items():
-            color = "green" if zisk > 0 else ("red" if zisk < 0 else "black")
-            st.markdown(f"<span style='color:{color}; font-weight:bold'>{hrac}: {zisk:+} Kč</span>", unsafe_allow_html=True)
-    
-    if st.button("↩️ Vrátit se k zadávání"):
-        st.session_state.show_previous = False
+    # --- RESET ---
+    if st.button("🗑️ Resetovat turnaj"):
+        for key in list(st.session_state.keys()): del st.session_state[key]
         st.rerun()
-
-# ===== Po posledním kole: souhrn kol a export =====
-if st.session_state.get("finished") and "results" in st.session_state:
-    st.subheader("📜 Výsledky všech kol")
-    
-    st.download_button(
-        label="💾 Uložit kompletní turnaj",
-        data=export_tournament_data(),
-        file_name=f"marias_turnaj_kompletni_{pd.Timestamp.now().strftime('%Y%m%d_%H%M')}.json",
-        mime="application/json"
-    )
-
-    all_results = []
-    
-    # Projdeme všechna kola od 1 do celkového počtu kol
-    for rnd_idx in range(1, st.session_state.rounds + 1):
-        # Získání výsledků pro dané kolo
-        entries = st.session_state.results.get(str(rnd_idx), [])
-        
-        st.markdown(f"### 🕒 Kolo {rnd_idx}")
-        
-        if entries:
-            df = pd.DataFrame(entries)
-            df["Zisk"] = df["Zisk"].astype(int)
-
-            max_zisk = df["Zisk"].max()
-            min_zisk = df["Zisk"].min()
-
-            def color_zisk(val):
-                if val == max_zisk:
-                    return "background-color: #d4f7d4; font-weight: bold"
-                elif val == min_zisk:
-                    return "background-color: #fdd; font-weight: bold"
-                return ""
-
-            styled_df = df.style.map(color_zisk, subset=["Zisk"])
-            st.dataframe(styled_df, use_container_width=True, hide_index=True)
-
-            for e in entries:
-                e["Kolo"] = rnd_idx
-                all_results.append(e)
-        else:
-            st.info(f"Kolo {rnd_idx} nemá zadané výsledky")
-
-    df_all = pd.DataFrame(all_results)
-
-    # Celkové zisky
-    st.subheader("💰 Konečný zisk hráčů")
-    total_zisky = df_all.groupby("Hráč")["Zisk"].sum().sort_values(ascending=False)
-    for hrac, zisk in total_zisky.items():
-        color = "green" if zisk > 0 else ("red" if zisk < 0 else "black")
-        st.markdown(f"<span style='color:{color}; font-weight:bold'>{hrac}: {zisk:+} Kč</span>", unsafe_allow_html=True)
-
-    # Export do CSV
-    csv_buffer = io.BytesIO()
-    csv_content = df_all.to_csv(index=False, sep=";", encoding="cp1250")
-    csv_buffer.write(csv_content.encode("cp1250"))
-    csv_buffer.seek(0)
-    
-    st.download_button(
-        label="📅 Stáhnout výsledky jako CSV",
-        data=csv_buffer,
-        file_name="vysledky_marias.csv",
-        mime="text/csv"
-    )
-
-    # Export HTML pro tisk/PDF
-    html_output = "<h2>Výsledky mariášového turnaje</h2>"
-    for rnd_idx in range(1, st.session_state.rounds + 1):
-        entries = st.session_state.results.get(str(rnd_idx), [])
-        if not entries:
-            continue
-        html_output += f"<h3>Kolo {rnd_idx}</h3><table border='1' cellspacing='0' cellpadding='4'><tr><th>Hráč</th><th>Na stole</th><th>Dokup</th><th>Zisk</th></tr>"
-        df = pd.DataFrame(entries)
-        max_zisk = df["Zisk"].max()
-        min_zisk = df["Zisk"].min()
-        for _, row in df.iterrows():
-            style = ""
-            if row["Zisk"] == max_zisk:
-                style = " style='background-color:#d4f7d4; font-weight:bold'"
-            elif row["Zisk"] == min_zisk:
-                style = " style='background-color:#fdd; font-weight:bold'"
-            html_output += f"<tr{style}><td>{row['Hráč']}</td><td>{row['Na stole']}</td><td>{row['Dokup']}</td><td>{row['Zisk']}</td></tr>"
-        html_output += "</table><br>"
-
-    html_output += "<h3>Konečný zisk hráčů</h3><ul>"
-    for hrac, zisk in total_zisky.items():
-        color = "green" if zisk > 0 else ("red" if zisk < 0 else "black")
-        html_output += f"<li><span style='color:{color}; font-weight:bold'>{hrac}: {zisk:+} Kč</span></li>"
-    html_output += "</ul>"
-
-    with tempfile.NamedTemporaryFile("w", delete=False, suffix=".html", encoding="utf-8") as f:
-        f.write(html_output)
-        html_path = f.name
-
-    with open(html_path, "r", encoding="utf-8") as f:
-        html_data = f.read()
-
-    st.download_button(
-        label="🖊️ Stáhnout výsledky jako HTML (pro tisk nebo PDF)",
-        data=html_data,
-        file_name="vysledky_turnaje.html",
-        mime="text/html"
-    )
